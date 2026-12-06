@@ -27,6 +27,20 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, MIN_CSV_COLUMNS, MIN_READINGS
 
+try:
+    # HA 2025.2+ requires ``mean_type`` (and ``unit_class``) in the statistics
+    # metadata and deprecates the old ``has_mean`` boolean.
+    from homeassistant.components.recorder.models import StatisticMeanType
+
+    _MEAN_TYPE_NONE: object = StatisticMeanType.NONE
+except ImportError:  # pragma: no cover - older Home Assistant
+    # StatisticMeanType.NONE == 0 (IntEnum); on older HA the key is ignored.
+    _MEAN_TYPE_NONE = 0
+
+# The unit class HA groups cubic metres under (Energy water-source picker filters
+# on it); currency has no unit class, so the cost statistic uses None.
+_UNIT_CLASS_VOLUME = "volume"
+
 if TYPE_CHECKING:
     from collections.abc import Callable
     from datetime import tzinfo
@@ -246,28 +260,38 @@ def build_cost_statistics(
     return _build_cumulative(readings, cost_offset, increment)
 
 
-def _water_metadata(target: StatTarget) -> StatisticMetaData:
-    """Return external-statistics metadata for the water consumption series."""
-    return StatisticMetaData(
+def _metadata(
+    name: str, statistic_id: str, unit: str | None, unit_class: str | None
+) -> StatisticMetaData:
+    """Build sum-only external-statistics metadata across HA versions."""
+    meta = StatisticMetaData(
         has_mean=False,
         has_sum=True,
-        name=target.water_name,
+        name=name,
         source=DOMAIN,
-        statistic_id=target.water_id,
-        unit_of_measurement=UnitOfVolume.CUBIC_METERS,
+        statistic_id=statistic_id,
+        unit_of_measurement=unit,
+    )
+    # HA 2025.2+ requires both keys to be present (value may be None for
+    # unit_class); older HA ignores these extra keys and uses has_mean instead.
+    meta["mean_type"] = _MEAN_TYPE_NONE
+    meta["unit_class"] = unit_class
+    return meta
+
+
+def _water_metadata(target: StatTarget) -> StatisticMetaData:
+    """Return external-statistics metadata for the water consumption series."""
+    return _metadata(
+        target.water_name,
+        target.water_id,
+        UnitOfVolume.CUBIC_METERS,
+        _UNIT_CLASS_VOLUME,
     )
 
 
 def _cost_metadata(target: StatTarget) -> StatisticMetaData:
     """Return external-statistics metadata for the water cost series."""
-    return StatisticMetaData(
-        has_mean=False,
-        has_sum=True,
-        name=target.cost_name,
-        source=DOMAIN,
-        statistic_id=target.cost_id,
-        unit_of_measurement=target.currency,
-    )
+    return _metadata(target.cost_name, target.cost_id, target.currency, None)
 
 
 async def async_import_history(
